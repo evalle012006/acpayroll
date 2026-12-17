@@ -1,8 +1,9 @@
-//bonusComputationRoutes.js
+// backend/routes/bonusComputationRoutes.js
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
 const { requireAuth } = require("../middlewares/authMiddleware");
+const { requirePermission } = require("../middlewares/permissionMiddleware");
 
 /* =========================================================
    HELPERS
@@ -53,6 +54,29 @@ const normalizeText = (value) => String(value ?? "").trim().toLowerCase();
 const getDaysInMonth = (year, month) => new Date(Date.UTC(year, month, 0)).getUTCDate();
 const getDateString = (year, month, day) => [year, String(month).padStart(2, "0"), String(day).padStart(2, "0"),].join("-");
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+const validBonusPercentage = (value) => {
+  if (
+    value === null ||
+    value === undefined ||
+    !["number", "string"].includes(typeof value) ||
+    String(value).trim() === ""
+  ) {
+    return null;
+  }
+
+  const percentage = Number(value);
+
+  if (
+    !Number.isFinite(percentage) ||
+    percentage < 0 ||
+    percentage > 200
+  ) {
+    return null;
+  }
+
+  return roundMoney(percentage);
+};
+
 const getLastEligibleBonusMonth = (year) => {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Manila",
@@ -76,15 +100,28 @@ const getLastEligibleBonusMonth = (year) => {
 
 const canManageBonus = (req) => {
   const role = normalizeText(req.user?.role);
-  const department = normalizeText(req.user?.department || req.user?.department_name);
+
+  const department = normalizeText(
+    req.user?.department ||
+    req.user?.department_name ||
+    req.user?.user_department ||
+    req.user?.departmentName ||
+    req.user?.dept
+  );
 
   return (
     role === "admin" ||
     role === "it" ||
-    department === "hr" ||
-    department === "hr department" ||
-    department === "accounting" ||
-    department === "accounting department"
+    [
+      "hr",
+      "hr department",
+      "accounting",
+      "accounting department",
+      "it",
+      "it department",
+      "information technology",
+      "information technology department",
+    ].includes(department)
   );
 };
 
@@ -94,6 +131,127 @@ const requireBonusManager = (req, res, next) => {
   }
 
   next();
+};
+
+/* =========================================================
+   BONUS RELEASE SCHEDULE HELPERS
+========================================================= */
+
+const BONUS_RELEASE_TYPES = [
+  "bonus",
+  "month_13",
+  "month_14",
+  "month_15",
+];
+
+const getManilaDate = () => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const year = parts.find(
+    (part) => part.type === "year"
+  )?.value;
+
+  const month = parts.find(
+    (part) => part.type === "month"
+  )?.value;
+
+  const day = parts.find(
+    (part) => part.type === "day"
+  )?.value;
+
+  return `${year}-${month}-${day}`;
+};
+
+const isValidReleaseDate = (value) => {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) {
+    return false;
+  }
+
+  const date = new Date(`${value}T00:00:00Z`);
+
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+};
+
+const getBonusReleaseStatus = (
+  showFrom,
+  showUntil,
+  today = getManilaDate()
+) => {
+  if (!showFrom || !showUntil) {
+    return "not_configured";
+  }
+
+  if (today < showFrom) {
+    return "scheduled";
+  }
+
+  if (today > showUntil) {
+    return "expired";
+  }
+
+  return "released";
+};
+
+const loadBonusReleaseSchedules = async (
+  client,
+  year
+) => {
+  const result = await client.query(
+    `
+      SELECT
+        bonus_type,
+        TO_CHAR(show_from, 'YYYY-MM-DD') AS show_from,
+        TO_CHAR(show_until, 'YYYY-MM-DD') AS show_until,
+        updated_by,
+        updated_at
+      FROM public.bonus_release_schedules
+      WHERE year = $1
+    `,
+    [year]
+  );
+
+  const savedSchedules = new Map(
+    result.rows.map((row) => [
+      row.bonus_type,
+      row,
+    ])
+  );
+
+  const today = getManilaDate();
+
+  return BONUS_RELEASE_TYPES.map((bonusType) => {
+    const saved = savedSchedules.get(bonusType);
+
+    const showFrom = saved?.show_from ?? null;
+    const showUntil = saved?.show_until ?? null;
+
+    const status = getBonusReleaseStatus(
+      showFrom,
+      showUntil,
+      today
+    );
+
+    return {
+      bonus_type: bonusType,
+      show_from: showFrom,
+      show_until: showUntil,
+      status,
+      is_visible: status === "released",
+      updated_by: saved?.updated_by ?? null,
+      updated_at: saved?.updated_at ?? null,
+    };
+  });
 };
 
 const computeMonthlyCompensation = ({
@@ -456,7 +614,820 @@ const loadSuspensionDeductions = async (client, staffId, year) => {
   return deductionsByMonth;
 };
 
-router.get("/", requireAuth, async (req, res) => {
+/* =========================================================
+   GET BONUS RELEASE SCHEDULE
+========================================================= */
+
+router.get(
+  "/release-schedules",
+  requireAuth,
+  requireBonusManager,
+  async (req, res) => {
+    try {
+      const year = validYear(req.query?.year);
+
+      if (!year) {
+        return res.status(400).json({
+          message: "Valid year is required.",
+        });
+      }
+
+      const schedules =
+        await loadBonusReleaseSchedules(
+          pool,
+          year
+        );
+
+      return res.json({
+        year,
+        current_date: getManilaDate(),
+        timezone: "Asia/Manila",
+        schedules,
+      });
+    } catch (err) {
+      console.error(
+        "GET BONUS RELEASE SCHEDULE ERROR:",
+        err
+      );
+
+      return res.status(500).json({
+        message: "Failed to load bonus release schedules.",
+      });
+    }
+  }
+);
+
+/* =========================================================
+   SAVE BONUS RELEASE SCHEDULE
+========================================================= */
+
+router.put(
+  "/release-schedules",
+  requireAuth,
+  requireBonusManager,
+  async (req, res) => {
+    let client;
+
+    try {
+      const year = validYear(req.body?.year);
+      const schedules = req.body?.schedules;
+
+      if (!year) {
+        return res.status(400).json({
+          message: "Valid year is required.",
+        });
+      }
+
+      if (
+        !Array.isArray(schedules) ||
+        schedules.length !== BONUS_RELEASE_TYPES.length
+      ) {
+        return res.status(400).json({
+          message:
+            "Provide schedules for all four bonus types.",
+        });
+      }
+
+      const normalizedSchedules = [];
+      const usedTypes = new Set();
+
+      for (const item of schedules) {
+        const bonusType = String(
+          item?.bonus_type ?? ""
+        ).trim();
+
+        const showFrom =
+          item?.show_from === "" ||
+          item?.show_from == null
+            ? null
+            : item.show_from;
+
+        const showUntil =
+          item?.show_until === "" ||
+          item?.show_until == null
+            ? null
+            : item.show_until;
+
+        if (!BONUS_RELEASE_TYPES.includes(bonusType)) {
+          return res.status(400).json({
+            message: "Invalid bonus type.",
+          });
+        }
+
+        if (usedTypes.has(bonusType)) {
+          return res.status(400).json({
+            message: "Duplicate bonus type.",
+          });
+        }
+
+        usedTypes.add(bonusType);
+
+        // Both dates must be provided or both cleared.
+        if (
+          (showFrom === null) !==
+          (showUntil === null)
+        ) {
+          return res.status(400).json({
+            message:
+              `Both dates are required for ${bonusType}.`,
+          });
+        }
+
+        if (showFrom !== null && showUntil !== null) {
+          if (
+            !isValidReleaseDate(showFrom) ||
+            !isValidReleaseDate(showUntil)
+          ) {
+            return res.status(400).json({
+              message:
+                `Invalid release dates for ${bonusType}.`,
+            });
+          }
+
+          if (showUntil < showFrom) {
+            return res.status(400).json({
+              message:
+                `Show Until cannot be earlier than ` +
+                `Show From for ${bonusType}.`,
+            });
+          }
+        }
+
+        normalizedSchedules.push({
+          bonus_type: bonusType,
+          show_from: showFrom,
+          show_until: showUntil,
+        });
+      }
+
+      client = await pool.connect();
+
+      await client.query("BEGIN");
+
+      await client.query(
+        `
+          SELECT pg_advisory_xact_lock(
+            hashtext('bonus_release_schedule'),
+            $1::integer
+          )
+        `,
+        [year]
+      );
+
+      const updatedBy =
+        req.user?.id != null
+          ? String(req.user.id)
+          : null;
+
+      for (const item of normalizedSchedules) {
+        await client.query(
+          `
+            INSERT INTO public.bonus_release_schedules
+            (
+              year,
+              bonus_type,
+              show_from,
+              show_until,
+              created_by,
+              updated_by,
+              created_at,
+              updated_at
+            )
+            VALUES
+            (
+              $1,
+              $2,
+              $3::date,
+              $4::date,
+              $5,
+              $5,
+              NOW(),
+              NOW()
+            )
+
+            ON CONFLICT (year, bonus_type)
+
+            DO UPDATE SET
+              show_from = EXCLUDED.show_from,
+              show_until = EXCLUDED.show_until,
+              updated_by = EXCLUDED.updated_by,
+              updated_at = NOW()
+          `,
+          [
+            year,
+            item.bonus_type,
+            item.show_from,
+            item.show_until,
+            updatedBy,
+          ]
+        );
+      }
+
+      const savedSchedules =
+        await loadBonusReleaseSchedules(
+          client,
+          year
+        );
+
+      await client.query("COMMIT");
+
+      return res.json({
+        message:
+          "Bonus release schedules saved successfully.",
+        year,
+        current_date: getManilaDate(),
+        schedules: savedSchedules,
+      });
+    } catch (err) {
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          console.error(
+            "BONUS RELEASE SCHEDULE ROLLBACK ERROR:",
+            rollbackError
+          );
+        }
+      }
+
+      console.error(
+        "SAVE BONUS RELEASE SCHEDULE ERROR:",
+        err
+      );
+
+      return res.status(500).json({
+        message: "Failed to save bonus release schedules.",
+      });
+    } finally {
+      if (client) {
+        client.release();
+      }
+    }
+  }
+);
+
+const getReleasedBonusPrintDetails = async (
+  row,
+  year
+) => {
+  const source = row.print_source;
+
+  const details = {
+    employment_date: source.start_date || null,
+    regularization_date:
+      source.regularization_date || null,
+
+    basic: null,
+    ecola: null,
+
+    current: toNum(source.current),
+
+    divided_by: 12,
+
+    mismatch: false,
+    history_unavailable: true,
+  };
+
+  const startDate = toDateOnlyUtc(
+    source.start_date
+  );
+
+  const exitDate = toDateOnlyUtc(
+    source.exit_date
+  );
+
+  if (!startDate) {
+    return details;
+  }
+
+  const salaryHistory =
+    await loadBonusSalaryTimeline(
+      pool,
+      {
+        staff_id: row.staff_id,
+        employee_no: row.employee_no,
+        start_date: source.start_date,
+        salary: source.salary,
+        ecola: source.ecola,
+      },
+      year
+    );
+
+  if (!salaryHistory.length) {
+    return details;
+  }
+
+  const months = [
+    ...new Set(
+      (source.months || []).map(Number)
+    ),
+  ].filter(
+    (month) => month >= 1 && month <= 12
+  );
+
+  let annualBasic = 0;
+  let annualEcola = 0;
+
+  for (const month of months) {
+    const daysInMonth = getDaysInMonth(
+      year,
+      month
+    );
+
+    let monthlyBasic = 0;
+    let monthlyEcola = 0;
+
+    for (
+      let day = 1;
+      day <= daysInMonth;
+      day += 1
+    ) {
+      const currentDate = getDateString(
+        year,
+        month,
+        day
+      );
+
+      if (currentDate < startDate) {
+        continue;
+      }
+
+      if (
+        exitDate &&
+        currentDate > exitDate
+      ) {
+        continue;
+      }
+
+      let applicableSalary = null;
+
+      for (const history of salaryHistory) {
+        const effectiveDate = toDateOnlyUtc(
+          history.effective_date
+        );
+
+        if (effectiveDate <= currentDate) {
+          applicableSalary = history;
+        } else {
+          break;
+        }
+      }
+
+      if (!applicableSalary) {
+        return details;
+      }
+
+      monthlyBasic +=
+        toNum(applicableSalary.salary) /
+        daysInMonth;
+
+      monthlyEcola +=
+        toNum(applicableSalary.ecola) /
+        daysInMonth;
+    }
+
+    const monthlyTotal = roundMoney(
+      monthlyBasic + monthlyEcola
+    );
+
+    const roundedBasic = roundMoney(
+      monthlyBasic
+    );
+
+    annualBasic += roundedBasic;
+
+    annualEcola += roundMoney(
+      monthlyTotal - roundedBasic
+    );
+  }
+
+  details.basic = roundMoney(annualBasic);
+
+  details.ecola = roundMoney(annualEcola);
+
+  details.history_unavailable = false;
+
+  details.mismatch =
+    Math.round(
+      (details.basic + details.ecola) * 100
+    ) !==
+    Math.round(details.current * 100);
+
+  return details;
+};
+
+/* =========================================================
+   RELEASED BRANCH BONUS
+========================================================= */
+
+router.get(
+  "/branch-released/:branchCode",
+  requireAuth,
+  requirePermission("branch", "view"),
+  async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+
+      const branchCode = String(
+        req.params.branchCode || ""
+      ).trim();
+
+      const department = String(
+        req.query.department || ""
+      ).trim();
+
+      const requestedYear = req.query.year
+        ? validYear(req.query.year)
+        : null;
+
+      const includePrintDetails =
+        req.query.print === "1";
+
+      if (!branchCode) {
+        return res.status(400).json({
+          message: "Branch code is required.",
+        });
+      }
+
+      if (req.query.year && !requestedYear) {
+        return res.status(400).json({
+          message: "Invalid computation year.",
+        });
+      }
+
+      // ========================================
+      // CHECK USER PERMISSIONS
+      // ========================================
+
+      const role = normalizeText(req.user?.role);
+
+      const userDepartment = normalizeText(
+        req.user?.department ||
+        req.user?.department_name ||
+        req.user?.user_department ||
+        req.user?.departmentName ||
+        req.user?.dept
+      );
+
+      const hasFullBranchAccess =
+        role === "admin" ||
+        role === "hr" ||
+        role === "accounting" ||
+        [
+          "hr",
+          "hr department",
+          "accounting",
+          "accounting department",
+        ].includes(userDepartment);
+
+      const isBranchManager =
+        role === "branch manager";
+
+      if (!hasFullBranchAccess && !isBranchManager) {
+        return res.status(403).json({
+          message: "You cannot view branch bonus.",
+        });
+      }
+
+      // Branch Managers can access their own branch only.
+
+      if (
+        !hasFullBranchAccess &&
+        normalizeText(req.user?.branch_id) !==
+          normalizeText(branchCode)
+      ) {
+        return res.status(403).json({
+          message:
+            "You cannot access another branch's bonus.",
+        });
+      }
+
+      // ========================================
+      // GET BRANCH INFORMATION
+      // ========================================
+
+      const branchResult = await pool.query(
+        `
+        SELECT
+          id,
+          code,
+          name,
+          area
+        FROM public.branches
+        WHERE LOWER(TRIM(code)) =
+              LOWER(TRIM($1))
+        LIMIT 1
+        `,
+        [branchCode]
+      );
+
+      if (!branchResult.rows.length) {
+        return res.status(404).json({
+          message: "Branch not found.",
+        });
+      }
+
+      const branch = branchResult.rows[0];
+
+      // ========================================
+      // GET RELEASED BONUS COMPUTATIONS
+      // ========================================
+
+      const result = await pool.query(
+        `
+        WITH active_schedules AS (
+          SELECT
+            year::INTEGER AS year,
+            bonus_type,
+            TO_CHAR(
+              show_from,
+              'YYYY-MM-DD'
+            ) AS show_from,
+            TO_CHAR(
+              show_until,
+              'YYYY-MM-DD'
+            ) AS show_until
+
+          FROM public.bonus_release_schedules
+
+          WHERE show_from IS NOT NULL
+            AND show_until IS NOT NULL
+
+            AND bonus_type IN (
+              'bonus',
+              'month_13',
+              'month_14',
+              'month_15'
+            )
+
+            AND (
+              NOW() AT TIME ZONE 'Asia/Manila'
+            )::DATE BETWEEN show_from AND show_until
+        ),
+
+        selected_year AS (
+          SELECT
+            COALESCE(
+              MAX(year) FILTER (
+                WHERE year = $2::INTEGER
+              ),
+              MAX(year)
+            ) AS year
+
+          FROM active_schedules
+        ),
+
+        released_types AS (
+          SELECT
+            COALESCE(
+              ARRAY_AGG(a.bonus_type::TEXT),
+              ARRAY[]::TEXT[]
+            ) AS types
+
+          FROM active_schedules a
+
+          INNER JOIN selected_year y
+            ON a.year = y.year
+        ),
+
+        annual_totals AS (
+          SELECT
+            s.id AS staff_id,
+            s.employee_no,
+            s.fullname,
+            s.position,
+
+            CASE
+              WHEN $4::BOOLEAN THEN
+                JSONB_BUILD_OBJECT(
+                  'start_date',
+                  TO_CHAR(s.start_date, 'YYYY-MM-DD'),
+
+                  'regularization_date',
+                  TO_CHAR(
+                    s.regularization_date,
+                    'YYYY-MM-DD'
+                  ),
+
+                  'exit_date',
+                  TO_CHAR(s.exit_date, 'YYYY-MM-DD'),
+
+                  'salary',
+                  COALESCE(s.salary, 0),
+
+                  'ecola',
+                  COALESCE(s.ecola, 0),
+
+                  'current',
+                  ROUND(
+                    COALESCE(
+                      SUM(bc.total_compensation),
+                      0
+                    )::NUMERIC,
+                    2
+                  ),
+
+                  'months',
+                  JSONB_AGG(
+                    DISTINCT bc.computation_month
+                  )
+                )
+            END AS print_source,
+
+            ROUND(
+              COALESCE(
+                SUM(bc.total_compensation),
+                0
+              )::NUMERIC / 12,
+              2
+            ) AS bonus,
+
+            ROUND(
+              COALESCE(
+                SUM(bc.month_13),
+                0
+              )::NUMERIC,
+              2
+            ) AS month_13,
+
+            ROUND(
+              COALESCE(
+                SUM(bc.month_14),
+                0
+              )::NUMERIC,
+              2
+            ) AS month_14,
+
+            ROUND(
+              COALESCE(
+                SUM(bc.month_15),
+                0
+              )::NUMERIC
+              *
+              COALESCE(
+                bas.month_15_percentage,
+                100
+              )::NUMERIC
+              / 100,
+              2
+            ) AS month_15
+
+          FROM public.staff s
+
+          INNER JOIN public.bonus_computations bc
+            ON bc.staff_id = s.id
+
+          INNER JOIN selected_year y
+            ON bc.computation_year = y.year
+
+          LEFT JOIN public.bonus_annual_settings bas
+            ON bas.staff_id = s.id
+           AND bas.computation_year = y.year
+
+          WHERE s.branch_id = $1
+
+            AND bc.computation_month BETWEEN 1 AND 12
+
+            AND LOWER(
+              TRIM(COALESCE(s.status, 'Active'))
+            ) <> 'inactive'
+
+            AND (
+              $3::TEXT = ''
+              OR LOWER(TRIM(s.department)) =
+                 LOWER(TRIM($3::TEXT))
+            )
+
+          GROUP BY
+            s.id,
+            s.employee_no,
+            s.fullname,
+            s.position,
+            s.start_date,
+            s.regularization_date,
+            s.exit_date,
+            s.salary,
+            s.ecola,
+            bas.month_15_percentage
+        )
+
+        SELECT
+          (
+            SELECT year
+            FROM selected_year
+          ) AS year,
+
+          ARRAY(
+            SELECT DISTINCT year
+            FROM active_schedules
+            ORDER BY year DESC
+          ) AS released_years,
+
+          COALESCE(
+            (
+              SELECT JSONB_AGG(a)
+              FROM active_schedules a
+              INNER JOIN selected_year y
+                ON a.year = y.year
+            ),
+            '[]'::JSONB
+          ) AS released_types,
+
+          COALESCE(
+            (
+              SELECT JSONB_AGG(
+                JSONB_STRIP_NULLS(
+                  JSONB_BUILD_OBJECT(
+                    'staff_id', r.staff_id,
+                    'employee_no', r.employee_no,
+                    'fullname', r.fullname,
+                    'position', r.position,
+                    'print_source', r.print_source,
+
+                    'bonus',
+                    CASE
+                      WHEN 'bonus' = ANY(t.types)
+                      THEN r.bonus
+                    END,
+
+                    'month_13',
+                    CASE
+                      WHEN 'month_13' = ANY(t.types)
+                      THEN r.month_13
+                    END,
+
+                    'month_14',
+                    CASE
+                      WHEN 'month_14' = ANY(t.types)
+                      THEN r.month_14
+                    END,
+
+                    'month_15',
+                    CASE
+                      WHEN 'month_15' = ANY(t.types)
+                      THEN r.month_15
+                    END
+                  )
+                )
+                ORDER BY r.fullname
+              )
+
+              FROM annual_totals r
+              CROSS JOIN released_types t
+            ),
+            '[]'::JSONB
+          ) AS rows
+        `,
+        [
+          branch.id,
+          requestedYear,
+          department,
+          includePrintDetails,
+        ]
+      );
+
+      const data = result.rows[0];
+
+      if (includePrintDetails) {
+        for (const row of data.rows) {
+          if (!row.print_source) {
+            continue;
+          }
+
+          row.print_details =
+            await getReleasedBonusPrintDetails(
+              row,
+              Number(data.year)
+            );
+
+          delete row.print_source;
+        }
+      }
+
+      return res.json({
+        branch,
+        department,
+        year: data.year,
+        visible: data.released_types.length > 0,
+        released_years: data.released_years,
+        released_types: data.released_types,
+        rows: data.rows,
+      });
+
+    } catch (err) {
+      console.error(
+        "GET RELEASED BRANCH BONUS ERROR:",
+        err
+      );
+
+      return res.status(500).json({
+        message: "Failed to load released branch bonus.",
+      });
+    }
+  }
+);
+
+router.get("/", requireAuth, requireBonusManager, async (req, res) => {
   try {
     const year = validYear(req.query?.year);
 
@@ -502,6 +1473,35 @@ router.get("/", requireAuth, async (req, res) => {
         )::numeric AS total_compensation,
 
         COALESCE(
+          SUM(bc.month_15)
+            FILTER (
+              WHERE bc.computation_year = $1
+                AND bc.computation_month <= $2
+            ),
+          0
+        )::numeric AS month_15,
+
+        COALESCE(
+          bas.month_15_percentage,
+          100
+        )::numeric AS month_15_percentage,
+
+        ROUND(
+          COALESCE(
+            SUM(bc.month_15)
+              FILTER (
+                WHERE bc.computation_year = $1
+                  AND bc.computation_month <= $2
+              ),
+            0
+          )::numeric
+          *
+          COALESCE(bas.month_15_percentage, 100)
+          / 100.0,
+          2
+        ) AS month_15_payable,
+
+        COALESCE(
           SUM(bc.deductions)
             FILTER (
               WHERE bc.computation_year = $1
@@ -526,16 +1526,7 @@ router.get("/", requireAuth, async (req, res) => {
                 AND bc.computation_month <= $2
             ),
           0
-        )::numeric AS month_14,
-
-        COALESCE(
-          SUM(bc.month_15)
-            FILTER (
-              WHERE bc.computation_year = $1
-                AND bc.computation_month <= $2
-            ),
-          0
-        )::numeric AS month_15
+        )::numeric AS month_14
 
       FROM public.staff s
 
@@ -545,6 +1536,10 @@ router.get("/", requireAuth, async (req, res) => {
       LEFT JOIN public.bonus_computations bc
         ON bc.staff_id = s.id
        AND bc.computation_year = $1
+
+      LEFT JOIN public.bonus_annual_settings bas
+        ON bas.staff_id = s.id
+      AND bas.computation_year = $1
 
       WHERE 1 = 1
 
@@ -561,7 +1556,8 @@ router.get("/", requireAuth, async (req, res) => {
         s.start_date,
         s.regularization_date,
         s.salary,
-        s.ecola
+        s.ecola,
+        bas.month_15_percentage
 
       ORDER BY
         s.department ASC NULLS LAST,
@@ -583,7 +1579,7 @@ router.get("/", requireAuth, async (req, res) => {
   }
 });
 
-router.get("/staff/:staffId", requireAuth, async (req, res) => {
+router.get("/staff/:staffId", requireAuth, requireBonusManager, async (req, res) => {
     try {
       const staffId = toInt(req.params.staffId);
       const year = validYear(req.query?.year);
@@ -685,8 +1681,26 @@ router.get("/staff/:staffId", requireAuth, async (req, res) => {
         });
       }
 
+      const annualSettingsResult = await pool.query(
+        `
+          SELECT month_15_percentage
+          FROM public.bonus_annual_settings
+          WHERE staff_id = $1
+            AND computation_year = $2
+          LIMIT 1;
+        `,
+        [staffId, year]
+      );
+
+      const month15Percentage = Number(
+        annualSettingsResult.rows[0]?.month_15_percentage ?? 100
+      );
+
       return res.json({
-        year, staff: staffResult.rows[0], months,
+        year,
+        staff: staffResult.rows[0],
+        months,
+        month_15_percentage: month15Percentage,
       });
     } catch (err) {
       console.error(
@@ -1070,6 +2084,35 @@ router.put("/staff/:staffId", requireAuth, requireBonusManager, async (req, res)
         ? req.body.months
         : [];
 
+      const hasPercentageUpdate =
+        Object.prototype.hasOwnProperty.call(
+          req.body || {},
+          "month_15_percentage"
+        );
+
+      const month15Percentage = hasPercentageUpdate
+        ? validBonusPercentage(req.body.month_15_percentage)
+        : null;
+
+      const originalMonth15Percentage = hasPercentageUpdate
+        ? validBonusPercentage(
+            req.body.original_month_15_percentage
+          )
+        : null;
+
+      if (
+        hasPercentageUpdate &&
+        (
+          month15Percentage === null ||
+          originalMonth15Percentage === null
+        )
+      ) {
+        return res.status(400).json({
+          message:
+            "15th Month Percentage must be between 0 and 200.",
+        });
+      }
+
       if (!staffId || staffId <= 0) {
         return res.status(400).json({
           message: "Invalid staff id.",
@@ -1082,9 +2125,13 @@ router.put("/staff/:staffId", requireAuth, requireBonusManager, async (req, res)
         });
       }
 
-      if (months.length < 1 || months.length > 12) {
+      if (
+        months.length > 12 ||
+        (months.length === 0 && !hasPercentageUpdate)
+      ) {
         return res.status(400).json({
-          message: "Provide between 1 and 12 edited months.",
+          message:
+            "Provide edited months or a 15th Month Percentage.",
         });
       }
 
@@ -1221,6 +2268,37 @@ router.put("/staff/:staffId", requireAuth, requireBonusManager, async (req, res)
         return res.status(404).json({
           message: "Staff not found.",
         });
+      }
+
+      if (hasPercentageUpdate) {
+        const existingSettings = await client.query(
+          `
+            SELECT month_15_percentage
+            FROM public.bonus_annual_settings
+            WHERE staff_id = $1
+              AND computation_year = $2
+            FOR UPDATE;
+          `,
+          [staffId, year]
+        );
+
+        const savedPercentage = Number(
+          existingSettings.rows[0]?.month_15_percentage ?? 100
+        );
+
+        if (
+          roundMoney(savedPercentage) !==
+          originalMonth15Percentage
+        ) {
+          await client.query("ROLLBACK");
+
+          return res.status(409).json({
+            message:
+              "Another user modified the 15th Month Percentage. " +
+              "Reload the employee computation before saving.",
+            conflict_percentage: true,
+          });
+        }
       }
 
       const requestedMonthNumbers = normalizedMonths.map((item) => item.month);
@@ -1402,10 +2480,46 @@ router.put("/staff/:staffId", requireAuth, requireBonusManager, async (req, res)
           ]
         );
 
-        updatedMonths += 1;
-      }
+      updatedMonths += 1;
+    }
 
-      await client.query("COMMIT");
+    if (hasPercentageUpdate) {
+      await client.query(
+        `
+          INSERT INTO public.bonus_annual_settings
+          (
+            staff_id,
+            computation_year,
+            month_15_percentage,
+            updated_by,
+            created_at,
+            updated_at
+          )
+          VALUES
+          (
+            $1, $2, $3, $4,
+            NOW(), NOW()
+          )
+
+          ON CONFLICT (staff_id, computation_year)
+
+          DO UPDATE SET
+            month_15_percentage =
+              EXCLUDED.month_15_percentage,
+
+            updated_by = EXCLUDED.updated_by,
+            updated_at = NOW();
+        `,
+        [
+          staffId,
+          year,
+          month15Percentage,
+          req.user?.id ?? null,
+        ]
+      );
+    }
+
+    await client.query("COMMIT");
 
       return res.json({
         message: "Bonus computation saved successfully.",

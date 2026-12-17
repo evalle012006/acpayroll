@@ -1,3 +1,4 @@
+// frontend/src/pages/Branches.jsx
 import { useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState, useCallback } from "react";
 import "../styles/Branches.css";
@@ -48,11 +49,13 @@ const Branches = () => {
     isHR ||
     isAccounting;
 
-  const canOpenBonus =
-    isAdmin ||
-    isHR ||
-    isAccounting ||
-    isBranchManager;
+    const canOpenBonus =
+      isAdmin ||
+      isHR ||
+      isAccounting ||
+      isBranchManager;
+
+    const [bonusVisible, setBonusVisible] = useState(false);
 
   const [branches, setBranches] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -90,8 +93,38 @@ const Branches = () => {
     window.location.href = "/login";
   }, []);
 
-  const fetchBranches = useCallback(async () => {
-    try {
+    // =====================================================
+    // CHECK BONUS RELEASE VISIBILITY
+    // =====================================================
+
+    const fetchBonusVisibility = useCallback(async () => {
+      if (!canOpenBonus) {
+        setBonusVisible(false);
+        return;
+      }
+
+      try {
+        const res = await api.get(
+          "/branch-bonus-visibility"
+        );
+
+        setBonusVisible(
+          res.data?.visible === true
+        );
+
+      } catch (err) {
+        setBonusVisible(false);
+
+        console.error(
+          "Failed to check bonus visibility:",
+          err?.response?.status,
+          err?.response?.data || err.message
+        );
+      }
+    }, [canOpenBonus]);
+
+    const fetchBranches = useCallback(async () => {
+      try {
       setLoadingTable(true);
       const res = await api.get("/branches");
       setBranches(Array.isArray(res.data) ? res.data : []);
@@ -120,17 +153,58 @@ const Branches = () => {
     }
   }, [logout]);
 
-  useEffect(() => {
-    if (!user || !token) {
-      window.location.href = "/login";
-      return;
-    }
+    useEffect(() => {
+      if (!user || !token) {
+        window.location.href = "/login";
+        return;
+      }
 
-    fetchBranches();
-    fetchDepartments();
-  }, [user, token, fetchBranches, fetchDepartments]);
+      fetchBranches();
+      fetchDepartments();
+    }, [user, token, fetchBranches, fetchDepartments]);
 
-  const resetForm = () => {
+    // =====================================================
+    // AUTOMATIC BONUS VISIBILITY CHECK
+    // =====================================================
+
+    useEffect(() => {
+      if (!user || !token || !canOpenBonus) {
+        setBonusVisible(false);
+        return;
+      }
+
+      // Check immediately when opening the page
+      fetchBonusVisibility();
+
+      // Check automatically every 60 seconds
+      const interval = window.setInterval(() => {
+        fetchBonusVisibility();
+      }, 60000);
+
+      // Check when returning to this browser window
+      const handleFocus = () => {
+        fetchBonusVisibility();
+      };
+
+      window.addEventListener("focus", handleFocus);
+
+      return () => {
+        window.clearInterval(interval);
+
+        window.removeEventListener(
+          "focus",
+          handleFocus
+        );
+      };
+
+    }, [
+      user,
+      token,
+      canOpenBonus,
+      fetchBonusVisibility,
+    ]);
+
+    const resetForm = () => {
     setCode("");
     setName("");
     setArea("");
@@ -168,13 +242,24 @@ const Branches = () => {
     resetForm();
   };
 
-  const openDepartmentSelector = (branch, moduleName = "payroll") => {
-    setSelectedBranch(branch);
-    setSelectedModule(moduleName);
-    setShowDeptModal(true);
+    const openDepartmentSelector = (branch, moduleName = "payroll") => {
+      if (
+        moduleName === "bonus" &&
+        (!canOpenBonus || !bonusVisible)
+      ) {
+        alert(
+          "There is no active bonus release schedule."
+        );
 
-    if (!departments.length) fetchDepartments();
-  };
+        return;
+      }
+
+      setSelectedBranch(branch);
+      setSelectedModule(moduleName);
+      setShowDeptModal(true);
+
+      if (!departments.length) fetchDepartments();
+    };
 
   const closeDepartmentSelector = () => {
     setShowDeptModal(false);
@@ -486,7 +571,7 @@ const Branches = () => {
                                 Transpo
                               </button>
 
-                              {canOpenBonus && (
+                              {canOpenBonus && bonusVisible && (
                                 <button
                                   className="action-btn btn-bonus"
                                   onClick={() => openDepartmentSelector(branch, "bonus")}

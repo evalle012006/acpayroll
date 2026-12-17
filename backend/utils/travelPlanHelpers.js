@@ -823,6 +823,119 @@ const sendServerError = (
 };
 
 // =====================================================
+// GET TRAVEL PLAN AREA BRANCH RESTRICTION
+// =====================================================
+
+const getTravelPlanAreaRestriction = async (
+  client,
+  employeeName
+) => {
+  const normalizedName = toStr(employeeName)
+    .toLowerCase()
+    .replace(/[.,\s]+/g, " ")
+    .trim();
+
+  if (!normalizedName) {
+    throw new Error("Employee name is required.");
+  }
+
+  const staffResult = await client.query(
+    `
+      SELECT
+        s.id,
+        COALESCE(
+          NULLIF(TRIM(s.area), ''),
+          NULLIF(TRIM(b.area), '')
+        ) AS area
+      FROM public.staff s
+
+      LEFT JOIN public.branches b
+        ON b.id = s.branch_id
+
+      WHERE LOWER(
+        REGEXP_REPLACE(
+          TRIM(
+            COALESCE(
+              NULLIF(TRIM(s.fullname), ''),
+              CONCAT_WS(
+                ' ',
+                s.last_name,
+                s.first_name,
+                s.middle_name
+              )
+            )
+          ),
+          '[.,[:space:]]+',
+          ' ',
+          'g'
+        )
+      ) = $1
+
+      ORDER BY s.id ASC
+      LIMIT 2
+    `,
+    [normalizedName]
+  );
+
+  if (!staffResult.rowCount) {
+    throw new Error(
+      "Selected employee was not found in Staff Information."
+    );
+  }
+
+  if (staffResult.rowCount > 1) {
+    throw new Error(
+      "Multiple staff records match the selected employee name. " +
+      "Please verify the employee in Staff Information."
+    );
+  }
+
+  const area = toStr(staffResult.rows[0].area);
+
+  if (!area) {
+    throw new Error(
+      "Selected employee has no assigned area."
+    );
+  }
+
+  const countResult = await client.query(
+    `
+      SELECT COUNT(*)::INTEGER AS branch_count
+      FROM public.branches
+      WHERE LOWER(TRIM(area)) = LOWER(TRIM($1))
+    `,
+    [area]
+  );
+
+  const branchCount =
+    Number(countResult.rows[0]?.branch_count) || 0;
+
+  const ruleResult = await client.query(
+    `
+      SELECT restriction_started_at
+      FROM public.travel_plan_area_branch_rules
+      WHERE LOWER(TRIM(area)) = LOWER(TRIM($1))
+      LIMIT 1
+    `,
+    [area]
+  );
+
+  if (!ruleResult.rowCount) {
+    throw new Error(
+      "Travel Plan area restriction is not initialized."
+    );
+  }
+
+  return {
+    area,
+    branchCount,
+    unlimited: branchCount === 1,
+    restrictionStartedAt:
+      ruleResult.rows[0].restriction_started_at,
+  };
+};
+
+// =====================================================
 // CHECK 3 CONSECUTIVE VISITS TO THE SAME BRANCH
 // =====================================================
 
@@ -833,6 +946,7 @@ const wouldCreateThreeConsecutiveBranchVisits = async (
     branchName,
     planDate,
     excludePlanId = null,
+    restrictionStartedAt = null,
   }
 ) => {
   const normalizedEmployeeName = toStr(employeeName);
@@ -849,125 +963,116 @@ const wouldCreateThreeConsecutiveBranchVisits = async (
 
   const result = await client.query(
     `
-    WITH combined_plans AS (
+      WITH combined_plans AS (
+        SELECT
+          tp.id,
+          tp.branch_name,
+          tp.plan_date,
+          0 AS is_new
+
+        FROM public.travel_plans tp
+
+        WHERE LOWER(TRIM(COALESCE(tp.employee_name, ''))) =
+              LOWER(TRIM($1))
+
+          AND (
+            $4::bigint IS NULL
+            OR tp.id <> $4::bigint
+          )
+
+          AND (
+            $5::timestamp IS NULL
+            OR tp.created_at >= $5::timestamp
+          )
+
+        UNION ALL
+
+        SELECT
+          NULL::bigint AS id,
+          $2::text AS branch_name,
+          $3::date AS plan_date,
+          1 AS is_new
+      ),
+
+      ordered_plans AS (
+        SELECT
+          id,
+          branch_name,
+          plan_date,
+          is_new,
+
+          LAG(branch_name, 1) OVER (
+            ORDER BY
+              plan_date ASC,
+              is_new ASC,
+              id ASC NULLS LAST
+          ) AS previous_branch_1,
+
+          LAG(branch_name, 2) OVER (
+            ORDER BY
+              plan_date ASC,
+              is_new ASC,
+              id ASC NULLS LAST
+          ) AS previous_branch_2,
+
+          LEAD(branch_name, 1) OVER (
+            ORDER BY
+              plan_date ASC,
+              is_new ASC,
+              id ASC NULLS LAST
+          ) AS next_branch_1,
+
+          LEAD(branch_name, 2) OVER (
+            ORDER BY
+              plan_date ASC,
+              is_new ASC,
+              id ASC NULLS LAST
+          ) AS next_branch_2
+
+        FROM combined_plans
+      )
+
       SELECT
-        tp.id,
-        tp.employee_name,
-        tp.branch_name,
-        tp.plan_date,
-        0 AS is_new
+        CASE
+          WHEN
+            LOWER(TRIM(COALESCE(previous_branch_2, ''))) =
+              LOWER(TRIM($2))
+            AND
+            LOWER(TRIM(COALESCE(previous_branch_1, ''))) =
+              LOWER(TRIM($2))
+          THEN TRUE
 
-      FROM public.travel_plans tp
+          WHEN
+            LOWER(TRIM(COALESCE(previous_branch_1, ''))) =
+              LOWER(TRIM($2))
+            AND
+            LOWER(TRIM(COALESCE(next_branch_1, ''))) =
+              LOWER(TRIM($2))
+          THEN TRUE
 
-      WHERE LOWER(TRIM(COALESCE(tp.employee_name, ''))) =
-            LOWER(TRIM($1))
+          WHEN
+            LOWER(TRIM(COALESCE(next_branch_1, ''))) =
+              LOWER(TRIM($2))
+            AND
+            LOWER(TRIM(COALESCE(next_branch_2, ''))) =
+              LOWER(TRIM($2))
+          THEN TRUE
 
-        AND (
-          $4::bigint IS NULL
-          OR tp.id <> $4::bigint
-        )
+          ELSE FALSE
+        END AS has_three_consecutive
 
-      UNION ALL
+      FROM ordered_plans
 
-      SELECT
-        NULL::bigint AS id,
-        $1::text AS employee_name,
-        $2::text AS branch_name,
-        $3::date AS plan_date,
-        1 AS is_new
-    ),
+      WHERE is_new = 1
 
-    ordered_plans AS (
-      SELECT
-        id,
-        employee_name,
-        branch_name,
-        plan_date,
-        is_new,
-
-        LAG(branch_name, 1) OVER (
-          ORDER BY
-            plan_date ASC,
-            is_new ASC,
-            id ASC NULLS LAST
-        ) AS previous_branch_1,
-
-        LAG(branch_name, 2) OVER (
-          ORDER BY
-            plan_date ASC,
-            is_new ASC,
-            id ASC NULLS LAST
-        ) AS previous_branch_2,
-
-        LEAD(branch_name, 1) OVER (
-          ORDER BY
-            plan_date ASC,
-            is_new ASC,
-            id ASC NULLS LAST
-        ) AS next_branch_1,
-
-        LEAD(branch_name, 2) OVER (
-          ORDER BY
-            plan_date ASC,
-            is_new ASC,
-            id ASC NULLS LAST
-        ) AS next_branch_2
-
-      FROM combined_plans
-    )
-
-    SELECT
-      CASE
-        /*
-          Previous two plans and new plan
-          are all the same branch.
-        */
-        WHEN
-          LOWER(TRIM(COALESCE(previous_branch_2, ''))) =
-            LOWER(TRIM($2))
-          AND
-          LOWER(TRIM(COALESCE(previous_branch_1, ''))) =
-            LOWER(TRIM($2))
-        THEN TRUE
-
-        /*
-          Previous plan, new plan, and next plan
-          are all the same branch.
-        */
-        WHEN
-          LOWER(TRIM(COALESCE(previous_branch_1, ''))) =
-            LOWER(TRIM($2))
-          AND
-          LOWER(TRIM(COALESCE(next_branch_1, ''))) =
-            LOWER(TRIM($2))
-        THEN TRUE
-
-        /*
-          New plan and the next two plans
-          are all the same branch.
-        */
-        WHEN
-          LOWER(TRIM(COALESCE(next_branch_1, ''))) =
-            LOWER(TRIM($2))
-          AND
-          LOWER(TRIM(COALESCE(next_branch_2, ''))) =
-            LOWER(TRIM($2))
-        THEN TRUE
-
-        ELSE FALSE
-      END AS has_three_consecutive
-
-    FROM ordered_plans
-
-    WHERE is_new = 1
-
-    LIMIT 1
+      LIMIT 1
     `,
     [
       normalizedEmployeeName,
       normalizedBranchName,
       normalizedPlanDate,
       excludePlanId,
+      restrictionStartedAt,
     ]
   );
 
@@ -1020,6 +1125,7 @@ module.exports = {
   getComplianceReviewLevel,
   canCheckCompliance,
   getLoggedInUserDisplayName,
+  getTravelPlanAreaRestriction,
   wouldCreateThreeConsecutiveBranchVisits,
 
   markExpiredTravelPlansIncomplete,

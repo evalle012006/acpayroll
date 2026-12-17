@@ -212,7 +212,54 @@ const displayName = (s) => {
 // INITIAL APPROVAL STATUS BY REPORT TYPE
 // =====================================================
 
-const getInitialStatus = (reportType, employee) => {
+// NTE management hierarchy
+const getNTERank = (position) => {
+  const p = norm(position);
+
+  if (
+    p === "vice president" ||
+    p === "vp"
+  ) {
+    return 5;
+  }
+
+  if (
+    p === "assistant vice president" ||
+    p === "avp"
+  ) {
+    return 4;
+  }
+
+  if (
+    p === "regional manager" ||
+    p === "rm"
+  ) {
+    return 3;
+  }
+
+  if (
+    p === "area manager" ||
+    p === "am"
+  ) {
+    return 2;
+  }
+
+  return 1;
+};
+
+const getCreatorNTERank = (req) => {
+  if (isVicePresident(req)) return 5;
+
+  if (isAssistantVicePresident(req)) return 4;
+
+  if (isRegionalManager(req)) return 3;
+
+  if (isAreaManager(req)) return 2;
+
+  return 1;
+};
+
+const getInitialStatus = (reportType, employee, req) => {
 
   // AWOL and Incident Reports go directly to HR
   if (
@@ -222,46 +269,39 @@ const getInitialStatus = (reportType, employee) => {
     return STATUS_HR;
   }
 
-  // Notice to Explain starts at the Regional Manager stage; AM is not in
-  // the approval chain for new reports.
+// NTE starts at the Regional Manager stage or higher,
+// based on the highest rank of the employee or creator.
   if (reportType === "Notice to Explain") {
 
-    const position = norm(employee?.position);
+    const employeeRank = getNTERank(
+      employee?.position
+    );
 
-    // VP employee → HR
-    if (
-      position === "vice president" ||
-      position === "vp"
-    ) {
+    const creatorRank = getCreatorNTERank(req);
+
+    const highestRank = Math.max(
+      employeeRank,
+      creatorRank
+    );
+
+    if (highestRank >= 5) {
       return STATUS_HR;
     }
 
-    // AVP employee → VP
-    if (
-      position === "assistant vice president" ||
-      position === "avp"
-    ) {
+    if (highestRank === 4) {
       return STATUS_VP;
     }
 
-    // RM employee → AVP
-    if (
-      position === "regional manager" ||
-      position === "rm"
-    ) {
+    if (highestRank === 3) {
       return STATUS_AVP;
     }
 
-    // AM employee → RM
-    if (
-      position === "area manager" ||
-      position === "am"
-    ) {
+    if (highestRank === 2) {
       return STATUS_REGIONAL;
     }
 
-    // Loan Officer / Branch Manager / other employees → RM
-    return STATUS_REGIONAL;
+// Loan Officer / Branch Manager / other employees → RM
+return STATUS_REGIONAL;
   }
 
   return STATUS_HR;
@@ -476,6 +516,19 @@ const canApproveCurrentStage = (req, row) => {
   }
 
   const status = row.status;
+
+    // Prevent the creator from approving their own NTE
+    if (
+      norm(row.report_type) === "notice to explain" &&
+      row.created_by != null &&
+      req.user?.id != null &&
+      String(row.created_by) === String(req.user.id)
+    ) {
+      return {
+        allowed: false,
+        nextStatus: null,
+      };
+    }
 
   if (
     [
@@ -1056,7 +1109,8 @@ router.post(
 
       const initialStatus = getInitialStatus(
         reportType,
-        s
+        s,
+        req
       );
 
       const ins = await client.query(
@@ -1276,6 +1330,21 @@ router.put(
 
       if (!canAccessRow(req, row)) {
         return res.status(403).json({ message: "Access denied" });
+      }
+
+      // =====================================================
+      // PREVENT CREATOR FROM REJECTING OWN NTE
+      // =====================================================
+      if (
+        norm(row.report_type) === "notice to explain" &&
+        row.created_by != null &&
+        req.user?.id != null &&
+        String(row.created_by) === String(req.user.id)
+      ) {
+        return res.status(403).json({
+          message:
+            "You cannot reject a Notice to Explain that you created.",
+        });
       }
 
       if (
@@ -1560,6 +1629,21 @@ router.put(
       if (!canAccessRow(req, row)) {
         return res.status(403).json({
           message: "Access denied",
+        });
+      }
+
+      // =====================================================
+      // PREVENT NTE CREATOR FROM BYPASS-APPROVING OWN REPORT
+      // =====================================================
+      if (
+        norm(row.report_type) === "notice to explain" &&
+        row.created_by != null &&
+        req.user?.id != null &&
+        String(row.created_by) === String(req.user.id)
+      ) {
+        return res.status(403).json({
+          message:
+            "You cannot bypass-approve a Notice to Explain that you created.",
         });
       }
 

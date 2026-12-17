@@ -403,7 +403,7 @@
 
 .bonus-benefit-summary {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-color, #374151);
@@ -542,4 +542,520 @@
   .bonus-summary-value {
     font-size: 20px;
   }
+}
+
+/* TOTAL BONUS COLUMN */
+
+.bonus-month-table thead th:nth-child(4),
+.bonus-month-table tbody td:nth-child(4),
+.bonus-month-table tfoot th:nth-child(4) {
+  background-color: rgba(34, 197, 94, 0.10);
+  color: #16a34a;
+  font-weight: 700;
+}
+
+/* =========================================================
+   MANUAL 15TH MONTH PERCENTAGE
+========================================================= */
+
+.bonus-percentage-panel {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-color, #e5e7eb);
+}
+
+.bonus-percentage-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+  min-width: 0;
+  border: 1px solid var(--border-color, #d1d5db);
+  border-radius: 8px;
+  background: var(--card-bg, #ffffff);
+}
+
+.bonus-percentage-item > span,
+.bonus-percentage-item > label {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.bonus-percentage-item strong {
+  font-size: 17px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.bonus-percentage-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bonus-percentage-input {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: 1px solid #2563eb;
+  border-radius: 6px;
+  background: var(--card-bg, #ffffff);
+  color: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  text-align: right;
+  outline: none;
+}
+
+.bonus-percentage-input:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+
+.bonus-percentage-input-wrap > span {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.bonus-percentage-input.invalid {
+  border-color: #dc2626;
+}
+
+.bonus-percentage-error {
+  color: #dc2626;
+  font-size: 11px;
+}
+
+.bonus-percentage-item.payable {
+  background: #16a34a;
+  border-color: #22c55e;
+  color: #ffffff;
+}
+
+.bonus-percentage-item.payable > span {
+  opacity: 1;
+}
+
+.bonus-percentage-item.payable strong {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.bonus-payable-cell {
+  color: #16a34a;
+  font-weight: 700;
+  background: rgba(34, 197, 94, 0.06);
+}
+
+@media (max-width: 800px) {
+  .bonus-percentage-panel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .bonus-percentage-panel {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================
+   BONUS RELEASE SCHEDULE
+========================================================= */
+
+.bonus-release-btn {
+  padding: 10px 16px;
+  margin-right: 8px;
+  border: 1px solid #16a34a;
+  border-radius: 7px;
+  background: #16a34a;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bonus-release-btn:hover {
+  background: #15803d;
+}
+
+/* MODAL */
+
+.bonus-release-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.bonus-release-modal {
+  width: 900px;
+  max-width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-color, #374151);
+  border-radius: 12px;
+  background: var(--card-bg, #1f2937);
+  color: inherit;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+}
+
+.bonus-release-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--border-color, #374151);
+}
+
+.bonus-release-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.bonus-release-header p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  opacity: 0.7;
+}
+
+.bonus-release-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 26px;
+  cursor: pointer;
+}
+
+.bonus-release-body {
+  padding: 24px;
+}
+
+.bonus-release-notice {
+  padding: 14px;
+  margin-bottom: 20px;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.1);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* TABLE */
+
+.bonus-release-table-wrap {
+  overflow-x: auto;
+}
+
+.bonus-release-table {
+  width: 100%;
+  min-width: 650px;
+  border-collapse: collapse;
+}
+
+.bonus-release-table th,
+.bonus-release-table td {
+  padding: 14px 10px;
+  border: 1px solid var(--border-color, #374151);
+  text-align: left;
+  font-size: 13px;
+}
+
+.bonus-release-table th {
+  background: rgba(128, 128, 128, 0.08);
+  font-weight: 700;
+}
+
+.bonus-release-table input[type="date"] {
+  width: 100%;
+  min-width: 130px;
+  padding: 9px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-color, #4b5563);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+/* STATUS COLORS */
+
+.bonus-release-status {
+  display: inline-block;
+  padding: 6px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bonus-release-status.not_configured {
+  background: #e5e7eb;
+  color: #374151;
+}
+
+.bonus-release-status.scheduled {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.bonus-release-status.released {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.bonus-release-status.expired {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.bonus-release-status.invalid {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.bonus-release-clear {
+  padding: 7px 12px;
+  border: 1px solid #dc2626;
+  border-radius: 6px;
+  background: rgba(220, 38, 38, 0.08);
+  color: #ef4444;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bonus-release-date-info {
+  margin-top: 18px;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.bonus-release-loading {
+  padding: 35px;
+  text-align: center;
+}
+
+/* FOOTER */
+
+.bonus-release-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 18px 24px;
+  border-top: 1px solid var(--border-color, #374151);
+}
+
+.bonus-release-cancel,
+.bonus-release-save {
+  padding: 10px 18px;
+  border: none;
+  border-radius: 7px;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bonus-release-cancel {
+  background: #475569;
+}
+
+.bonus-release-save {
+  background: #2563eb;
+}
+
+.bonus-release-save:hover {
+  background: #1d4ed8;
+}
+
+.bonus-release-modal button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+  .bonus-release-overlay {
+    padding: 10px;
+  }
+
+  .bonus-release-body {
+    padding: 15px;
+  }
+
+  .bonus-release-header,
+  .bonus-release-footer {
+    padding: 15px;
+  }
+}
+
+/* =========================================================
+   BONUS HEADER ACTIONS
+========================================================= */
+
+.bonus-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.bonus-header-actions .bonus-release-btn {
+  margin-right: 0;
+}
+
+.bonus-header-actions .bonus-btn.primary {
+  padding: 10px 16px;
+  font-size: 13px;
+}
+
+.bonus-release-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.bonus-release-btn:hover:not(:disabled) {
+  background: #15803d;
+}
+
+.bonus-release-overlay {
+  z-index: 10000;
+}
+
+.bonus-release-modal {
+  background: var(--card-bg, #ffffff);
+  color: var(--text-color, #1f2937);
+}
+
+.bonus-release-notice p {
+  margin: 6px 0 0;
+}
+
+[data-theme="dark"] .bonus-release-table input[type="date"],
+.dark .bonus-release-table input[type="date"] {
+  color-scheme: dark;
+}
+
+@media (max-width: 768px) {
+  .bonus-comp-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .bonus-header-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+/* =========================================================
+   BRANCH BONUS - COLOR BALANCE
+========================================================= */
+
+@media screen {
+
+  /* TOTAL RELEASED SUMMARY CARD */
+
+  .released-overall-card {
+    background: color-mix(
+      in srgb,
+      var(--table-header) 15%,
+      var(--panel)
+    );
+
+    border: 1px solid color-mix(
+      in srgb,
+      var(--table-header) 60%,
+      var(--border)
+    );
+
+    color: inherit;
+  }
+
+  .released-overall-card span {
+    color: var(--muted);
+  }
+
+  .released-overall-card strong {
+    color: inherit;
+  }
+
+  /* CONSISTENT TABLE HEADER */
+
+  .released-bonus-table .released-total-head {
+    background: var(--table-header);
+    color: #ffffff;
+  }
+
+  /* TOTAL RELEASED COLUMN */
+
+  .released-bonus-table .released-total-value {
+    background: color-mix(
+      in srgb,
+      var(--table-header) 12%,
+      var(--panel)
+    ) !important;
+
+    color: inherit !important;
+    font-weight: 800;
+
+    border-left: 1px solid var(--border);
+  }
+
+  /* GRAND TOTAL ROW */
+
+  .released-bonus-table .released-grand-total td {
+    background: var(--panel-2);
+    font-weight: 800;
+  }
+
+  .released-bonus-table
+  .released-grand-total
+  .released-total-value {
+    background: color-mix(
+      in srgb,
+      var(--table-header) 25%,
+      var(--panel)
+    ) !important;
+
+    color: inherit !important;
+  }
+
+  /* PRINT BUTTON */
+
+  .released-print-button {
+    background: var(--table-header);
+    color: #ffffff;
+    transition: filter 0.2s ease;
+  }
+
+  .released-print-button:hover {
+    background: var(--table-header);
+    filter: brightness(1.12);
+  }
+
+  /* BACK BUTTON */
+
+  .released-bonus-page .btn-back {
+    color: inherit;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+  }
+
+  .released-bonus-page .btn-back:hover {
+    background: var(--row-hover);
+  }
+
 }

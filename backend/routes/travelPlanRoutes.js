@@ -25,43 +25,25 @@ const {
   canDeleteTravelRecord,
 
   markExpiredTravelPlansIncomplete,
+  getTravelPlanAreaRestriction,
   wouldCreateThreeConsecutiveBranchVisits,
   manilaTimestampSql,
   sendServerError,
 } = require("../utils/travelPlanHelpers");
 
 const travelPlanSelect = `
-  id,
-  title,
-  TO_CHAR(plan_date, 'YYYY-MM-DD') AS plan_date,
+  id, title, TO_CHAR(plan_date, 'YYYY-MM-DD') AS plan_date, employee_name, position,
+  branch_name, description, review, findings, photo_url,
 
-  employee_name,
-  position,
-
-  branch_name,
-  description,
-
-  review,
-  findings,
-
-  photo_url,
   ${manilaTimestampSql("photo_uploaded_at")} AS photo_uploaded_at,
-  photo_latitude,
-  photo_longitude,
+  photo_latitude, photo_longitude, check_in_photo_url,
 
-  check_in_photo_url,
   ${manilaTimestampSql("check_in_at")} AS check_in_at,
-  check_in_latitude,
-  check_in_longitude,
+  check_in_latitude, check_in_longitude, check_out_photo_url,
 
-  check_out_photo_url,
   ${manilaTimestampSql("check_out_at")} AS check_out_at,
-  check_out_latitude,
-  check_out_longitude,
+  check_out_latitude, check_out_longitude, created_by, status,
 
-  created_by,
-
-  status,
   ${manilaTimestampSql("submitted_at")} AS submitted_at,
   submitted_by,
 
@@ -140,46 +122,17 @@ router.get(
             TRIM(
               COALESCE(
                 NULLIF(TRIM(s.fullname), ''),
-                NULLIF(
-                  TRIM(
-                    CONCAT_WS(
-                      ' ',
-                      s.last_name,
-                      s.first_name,
-                      s.middle_name
-                    )
-                  ),
-                  ''
-                ),
+                NULLIF(TRIM(CONCAT_WS(' ', s.last_name, s.first_name, s.middle_name)), ''),
                 ''
               )
             )
-          ) = LOWER(
-            TRIM(
-              COALESCE(
-                tp_data.employee_name,
-                ''
-              )
-            )
-          )
+          ) = LOWER(TRIM(COALESCE(tp_data.employee_name,'')))
 
           ORDER BY
             CASE
               WHEN LOWER(
-                TRIM(
-                  COALESCE(
-                    staff_branch.name,
-                    ''
-                  )
-                )
-              ) = LOWER(
-                TRIM(
-                  COALESCE(
-                    tp_data.branch_name,
-                    ''
-                  )
-                )
-              )
+                TRIM(COALESCE(staff_branch.name, ''))
+              ) = LOWER(TRIM(COALESCE(tp_data.branch_name, '')))
               THEN 0
               ELSE 1
             END,
@@ -206,12 +159,7 @@ router.get(
               COALESCE(b.name, '')
             )
           ) = LOWER(
-            TRIM(
-              COALESCE(
-                tp_data.branch_name,
-                ''
-              )
-            )
+            TRIM(COALESCE(tp_data.branch_name, ''))
           )
 
           ORDER BY b.id ASC
@@ -596,12 +544,7 @@ router.get(
           ${baseSql}
 
           AND LOWER(
-            TRIM(
-              COALESCE(
-                matched_staff.department,
-                ''
-              )
-            )
+            TRIM(COALESCE(matched_staff.department, ''))
           ) = LOWER(TRIM($1))
 
           ORDER BY
@@ -701,22 +644,41 @@ router.post("/travel-plans", requireAuth, async (req, res) => {
     );
 
     if (!isAuditDepartment(currentDepartment)) {
-      const hasThreeConsecutiveVisits =
-        await wouldCreateThreeConsecutiveBranchVisits(
+      const areaRestriction =
+        await getTravelPlanAreaRestriction(
           client,
-          {
-            employeeName,
-            branchName,
-            planDate,
-          }
+          employeeName
         );
 
-      if (hasThreeConsecutiveVisits) {
+      if (areaRestriction.branchCount === 0) {
         return res.status(400).json({
           message:
-            `${employeeName} cannot visit ${branchName} three times in a row. ` +
-            "Select a different branch before visiting this branch again.",
+            `No registered branches were found in ${areaRestriction.area}.`,
         });
+      }
+
+      if (!areaRestriction.unlimited) {
+        const hasThreeConsecutiveVisits =
+          await wouldCreateThreeConsecutiveBranchVisits(
+            client,
+            {
+              employeeName,
+              branchName,
+              planDate,
+              restrictionStartedAt:
+                areaRestriction.restrictionStartedAt,
+            }
+          );
+
+        if (hasThreeConsecutiveVisits) {
+          return res.status(400).json({
+            message:
+              `${employeeName} cannot visit ${branchName} three times in a row. ` +
+              `${areaRestriction.area} currently has ` +
+              `${areaRestriction.branchCount} branches. ` +
+              "Select a different branch before visiting this branch again.",
+          });
+        }
       }
     }
 
@@ -947,23 +909,42 @@ router.put("/travel-plans/:id", requireAuth, async (req, res) => {
     );
 
     if (!isAuditDepartment(currentDepartment)) {
-      const hasThreeConsecutiveVisits =
-        await wouldCreateThreeConsecutiveBranchVisits(
+      const areaRestriction =
+        await getTravelPlanAreaRestriction(
           client,
-          {
-            employeeName,
-            branchName,
-            planDate,
-            excludePlanId: id,
-          }
+          employeeName
         );
 
-      if (hasThreeConsecutiveVisits) {
+      if (areaRestriction.branchCount === 0) {
         return res.status(400).json({
           message:
-            `${employeeName} cannot visit ${branchName} three times in a row. ` +
-            "Select a different branch before visiting this branch again.",
+            `No registered branches were found in ${areaRestriction.area}.`,
         });
+      }
+
+      if (!areaRestriction.unlimited) {
+        const hasThreeConsecutiveVisits =
+          await wouldCreateThreeConsecutiveBranchVisits(
+            client,
+            {
+              employeeName,
+              branchName,
+              planDate,
+              excludePlanId: id,
+              restrictionStartedAt:
+                areaRestriction.restrictionStartedAt,
+            }
+          );
+
+        if (hasThreeConsecutiveVisits) {
+          return res.status(400).json({
+            message:
+              `${employeeName} cannot visit ${branchName} three times in a row. ` +
+              `${areaRestriction.area} currently has ` +
+              `${areaRestriction.branchCount} branches. ` +
+              "Select a different branch before visiting this branch again.",
+          });
+        }
       }
     }
 

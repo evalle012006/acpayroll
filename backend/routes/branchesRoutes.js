@@ -1,3 +1,4 @@
+// backend/routes/branchesRoutes.js
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
@@ -66,6 +67,68 @@ const getUserBranchCode = (req) => toStr(req.user?.branch_id);
 const getUserArea = (req) => toStr(req.user?.area);
 const getUserRegion = (req) => toStr(req.user?.region);
 const getUserDivision = (req) => toStr(req.user?.division);
+
+// =====================================================
+// BONUS RELEASE VISIBILITY
+// =====================================================
+
+router.get(
+  "/branch-bonus-visibility",
+  requireAuth,
+  requirePermission("branch", "view"),
+  async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+
+      const result = await pool.query(`
+        SELECT
+          year,
+          bonus_type,
+          TO_CHAR(show_from, 'YYYY-MM-DD') AS show_from,
+          TO_CHAR(show_until, 'YYYY-MM-DD') AS show_until
+
+        FROM public.bonus_release_schedules
+
+        WHERE show_from IS NOT NULL
+          AND show_until IS NOT NULL
+
+          AND (NOW() AT TIME ZONE 'Asia/Manila')::DATE
+              BETWEEN show_from AND show_until
+
+        ORDER BY year DESC, bonus_type ASC
+      `);
+
+      return res.json({
+        visible: result.rows.length > 0,
+
+        released_types: result.rows,
+
+        released_years: [
+          ...new Set(
+            result.rows.map((row) => Number(row.year))
+          ),
+        ],
+      });
+
+    } catch (e) {
+      console.error(
+        "GET /api/branch-bonus-visibility ERROR:",
+        e
+      );
+
+      return res.status(500).json({
+        visible: false,
+        released_types: [],
+        released_years: [],
+        message: "Failed to check bonus release schedule.",
+      });
+    }
+  }
+);
+
+// =====================================================
+// GET BRANCHES
+// =====================================================
 
 router.get(
   "/branches",

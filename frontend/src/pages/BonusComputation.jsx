@@ -18,6 +18,21 @@ const MONTHS = [
   "December",
 ];
 
+const BONUS_RELEASE_LABELS = {
+  bonus: "Bonus",
+  month_13: "13th Month",
+  month_14: "14th Month",
+  month_15: "15th Month",
+};
+
+const BONUS_RELEASE_STATUS_LABELS = {
+  not_configured: "Not Configured",
+  scheduled: "Scheduled",
+  released: "Released",
+  expired: "Expired",
+  invalid: "Invalid Dates",
+};
+
 const currentYear = new Date().getFullYear();
 
 /* =========================================================
@@ -118,12 +133,14 @@ const canManageBonus = (user) => {
     return true;
   }
 
-  // HR and Accounting Departments
+  // HR, Accounting and IT Departments
   return [
     "hr",
     "hr department",
     "accounting",
     "accounting department",
+    "it",
+    "it department",
   ].includes(department);
 };
 
@@ -179,32 +196,33 @@ const emptyMonths = () =>
 
 export default function BonusComputation() {
   const [year, setYear] = useState(currentYear);
-
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
-
   const [search, setSearch] = useState("");
   const [department, setDepartment] = useState("ALL");
   const [branch, setBranch] = useState("ALL");
   const [employmentStatus, setEmploymentStatus] = useState("ALL");
-
   const [page, setPage] = useState(1);
   const pageSize = 25;
-
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState("view");
-
   const [selectedStaff, setSelectedStaff] = useState(null);
   const [months, setMonths] = useState(emptyMonths());
   const [originalMonths, setOriginalMonths] = useState(emptyMonths());
-
+  const [month15Percentage, setMonth15Percentage] = useState("100");
+  const [originalMonth15Percentage, setOriginalMonth15Percentage,] = useState(100);
   const [modalLoading, setModalLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [recalculating, setRecalculating] = useState(false);
-
   const [resettingMonth, setResettingMonth] = useState(null);
-
   const [currentUser, setCurrentUser] = useState(readUser);
+
+  const [releaseScheduleOpen, setReleaseScheduleOpen] = useState(false);
+  const [releaseScheduleLoading, setReleaseScheduleLoading] = useState(false);
+  const [releaseScheduleSaving, setReleaseScheduleSaving] = useState(false);
+  const [releaseScheduleYear, setReleaseScheduleYear] = useState(null);
+  const [releaseSchedules, setReleaseSchedules] = useState([]);
+  const [releaseCurrentDate, setReleaseCurrentDate] = useState("");
 
   useEffect(() => {
     const refreshUser = () => {
@@ -219,6 +237,202 @@ export default function BonusComputation() {
       window.removeEventListener("storage", refreshUser);
     };
   }, []);
+
+  const openReleaseSchedule = async () => {
+    const selectedYear = Number(year);
+
+    setReleaseScheduleYear(selectedYear);
+    setReleaseScheduleOpen(true);
+    setReleaseScheduleLoading(true);
+    setReleaseSchedules([]);
+    setReleaseCurrentDate("");
+
+    try {
+      const res = await api.get(
+        "/bonus-computations/release-schedules",
+        {
+          params: {
+            year: selectedYear,
+          },
+        }
+      );
+
+      setReleaseSchedules(
+        res.data?.schedules || []
+      );
+
+      setReleaseCurrentDate(
+        res.data?.current_date || ""
+      );
+    } catch (err) {
+      console.error(
+        "Failed to load release schedules:",
+        err
+      );
+
+      alert(
+        err.response?.data?.message ||
+        "Failed to load bonus release schedules."
+      );
+
+      setReleaseScheduleOpen(false);
+    } finally {
+      setReleaseScheduleLoading(false);
+    }
+  };
+
+  const closeReleaseSchedule = () => {
+    if (releaseScheduleSaving) return;
+
+    setReleaseScheduleOpen(false);
+    setReleaseSchedules([]);
+  };
+
+  const getReleaseStatus = (
+    showFrom,
+    showUntil
+  ) => {
+    if (!showFrom || !showUntil) {
+      return "not_configured";
+    }
+
+    if (showUntil < showFrom) {
+      return "invalid";
+    }
+
+    if (releaseCurrentDate < showFrom) {
+      return "scheduled";
+    }
+
+    if (releaseCurrentDate > showUntil) {
+      return "expired";
+    }
+
+    return "released";
+  };
+
+  const updateReleaseSchedule = (
+    bonusType,
+    field,
+    value
+  ) => {
+    setReleaseSchedules((previous) =>
+      previous.map((item) =>
+        item.bonus_type === bonusType
+          ? {
+              ...item,
+              [field]: value,
+            }
+          : item
+      )
+    );
+  };
+
+  const clearReleaseSchedule = (bonusType) => {
+    setReleaseSchedules((previous) =>
+      previous.map((item) =>
+        item.bonus_type === bonusType
+          ? {
+              ...item,
+              show_from: "",
+              show_until: "",
+            }
+          : item
+      )
+    );
+  };
+
+  const saveReleaseSchedules = async () => {
+    if (
+      releaseScheduleSaving ||
+      releaseScheduleLoading
+    ) {
+      return;
+    }
+
+    if (releaseSchedules.length !== 4) {
+      alert("Release schedules are incomplete.");
+      return;
+    }
+
+    for (const item of releaseSchedules) {
+      const label =
+        BONUS_RELEASE_LABELS[item.bonus_type];
+
+      if (
+        Boolean(item.show_from) !==
+        Boolean(item.show_until)
+      ) {
+        alert(
+          `Please provide both dates for ${label}.`
+        );
+
+        return;
+      }
+
+      if (
+        item.show_from &&
+        item.show_until &&
+        item.show_until < item.show_from
+      ) {
+        alert(
+          `Show Until cannot be earlier than ` +
+          `Show From for ${label}.`
+        );
+
+        return;
+      }
+    }
+
+    setReleaseScheduleSaving(true);
+
+    try {
+      const res = await api.put(
+        "/bonus-computations/release-schedules",
+        {
+          year: releaseScheduleYear,
+
+          schedules: releaseSchedules.map(
+            (item) => ({
+              bonus_type: item.bonus_type,
+
+              show_from:
+                item.show_from || null,
+
+              show_until:
+                item.show_until || null,
+            })
+          ),
+        }
+      );
+
+      setReleaseSchedules(
+        res.data?.schedules || []
+      );
+
+      setReleaseCurrentDate(
+        res.data?.current_date || ""
+      );
+
+      alert(
+        "Bonus release schedules saved successfully."
+      );
+
+      setReleaseScheduleOpen(false);
+    } catch (err) {
+      console.error(
+        "Failed to save release schedules:",
+        err
+      );
+
+      alert(
+        err.response?.data?.message ||
+        "Failed to save bonus release schedules."
+      );
+    } finally {
+      setReleaseScheduleSaving(false);
+    }
+  };
 
   const canManage = canManageBonus(currentUser);
 
@@ -400,7 +614,7 @@ export default function BonusComputation() {
 
         acc.month13 += Number(row.month_13 || 0);
         acc.month14 += Number(row.month_14 || 0);
-        acc.month15 += Number(row.month_15 || 0);
+        acc.month15 += Number(row.month_15_payable ?? row.month_15 ?? 0);
 
         return acc;
       },
@@ -497,6 +711,8 @@ export default function BonusComputation() {
 
       setMonths(emptyMonths());
       setOriginalMonths(emptyMonths());
+      setMonth15Percentage("100");
+      setOriginalMonth15Percentage(100);
 
       setModalOpen(true);
       setModalLoading(true);
@@ -511,6 +727,13 @@ export default function BonusComputation() {
       if (res.data?.staff) {
         setSelectedStaff(res.data.staff);
       }
+
+      const savedPercentage = Number(
+        res.data?.month_15_percentage ?? 100
+      );
+
+      setMonth15Percentage(String(savedPercentage));
+      setOriginalMonth15Percentage(savedPercentage);
 
       if (Array.isArray(res.data?.months)) {
         const loadedMonths = MONTHS.map((_, index) => {
@@ -559,12 +782,11 @@ export default function BonusComputation() {
     if (saving || resettingMonth !== null) return;
 
     setModalOpen(false);
-
     setSelectedStaff(null);
-
     setMonths(emptyMonths());
     setOriginalMonths(emptyMonths());
-
+    setMonth15Percentage("100");
+    setOriginalMonth15Percentage(100);
     setModalMode("view");
   };
 
@@ -754,6 +976,44 @@ export default function BonusComputation() {
     );
   }, [totals]);
 
+  const isValidMonth15Percentage =
+    String(month15Percentage).trim() !== "" &&
+    Number.isFinite(Number(month15Percentage)) &&
+    Number(month15Percentage) >= 0 &&
+    Number(month15Percentage) <= 200;
+
+  const month15Payable = useMemo(() => {
+    if (!isValidMonth15Percentage) {
+      return null;
+    }
+
+    return roundBonusMoney(
+      Number(totals.month_15 || 0) *
+      Number(month15Percentage) /
+      100
+    );
+  }, [
+    totals.month_15,
+    month15Percentage,
+    isValidMonth15Percentage,
+  ]);
+
+  const totalBonusPayable = useMemo(() => {
+    if (month15Payable === null) {
+      return null;
+    }
+
+    return roundBonusMoney(
+      Number(totals.month_13 || 0) +
+      Number(totals.month_14 || 0) +
+      month15Payable
+    );
+  }, [
+    totals.month_13,
+    totals.month_14,
+    month15Payable,
+  ]);
+
   const saveBonus = async () => {
     if (!selectedStaff?.staff_id) {
       return;
@@ -777,7 +1037,23 @@ export default function BonusComputation() {
       return bonusMonthChanged(item, original);
     });
 
-    if (changedMonths.length === 0) {
+    if (!isValidMonth15Percentage) {
+      alert(
+        "Please enter a valid 15th Month Percentage " +
+        "between 0 and 200."
+      );
+
+      return;
+    }
+
+    const percentageChanged =
+      roundBonusMoney(month15Percentage) !==
+      roundBonusMoney(originalMonth15Percentage);
+
+    if (
+      changedMonths.length === 0 &&
+      !percentageChanged
+    ) {
       alert("No changes were made.");
 
       setModalMode("view");
@@ -913,6 +1189,17 @@ export default function BonusComputation() {
         {
           year,
           months: payloadMonths,
+
+          ...(percentageChanged
+            ? {
+                month_15_percentage: roundBonusMoney(
+                  month15Percentage
+                ),
+
+                original_month_15_percentage:
+                  originalMonth15Percentage,
+              }
+            : {}),
         }
       );
 
@@ -925,6 +1212,18 @@ export default function BonusComputation() {
         {
           params: { year },
         }
+      );
+
+      const refreshedPercentage = Number(
+        refreshed.data?.month_15_percentage ?? 100
+      );
+
+      setMonth15Percentage(
+        String(refreshedPercentage)
+      );
+
+      setOriginalMonth15Percentage(
+        refreshedPercentage
       );
 
       if (Array.isArray(refreshed.data?.months)) {
@@ -972,9 +1271,18 @@ export default function BonusComputation() {
       ===================================================== */
 
       if (err?.response?.status === 409) {
-        const conflictMonths =
-          err.response.data?.conflict_months || [];
 
+        if (err.response.data?.conflict_percentage) {
+          alert(
+            "Another user modified the 15th Month Percentage.\n\n" +
+            "Your changes were not saved.\n\n" +
+            "Click Cancel to reload the latest values."
+          );
+
+          return;
+        }
+
+        const conflictMonths = err.response.data?.conflict_months || [];
         const monthNames = conflictMonths
           .map(
             (month) =>
@@ -1020,16 +1328,39 @@ export default function BonusComputation() {
         </div>
 
         {canManage && (
-          <button
-            type="button"
-            className="bonus-btn primary"
-            onClick={recalculateYear}
-            disabled={recalculating || loading}
-          >
-            {recalculating
-              ? `Recalculating ${year}...`
-              : `Generate / Recalculate ${year}`}
-          </button>
+          <div className="bonus-header-actions">
+
+            <button
+              type="button"
+              className="bonus-release-btn"
+              onClick={openReleaseSchedule}
+              disabled={
+                releaseScheduleLoading ||
+                releaseScheduleSaving ||
+                releaseScheduleOpen ||
+                recalculating ||
+                modalOpen
+              }
+            >
+              Release Schedule
+            </button>
+
+            <button
+              type="button"
+              className="bonus-btn primary"
+              onClick={recalculateYear}
+              disabled={
+                recalculating ||
+                loading ||
+                releaseScheduleOpen
+              }
+            >
+              {recalculating
+                ? `Recalculating ${year}...`
+                : `Generate / Recalculate ${year}`}
+            </button>
+
+          </div>
         )}
       </div>
 
@@ -1069,7 +1400,7 @@ export default function BonusComputation() {
 
         <div className="bonus-summary-card">
           <div className="bonus-summary-label">
-            15th Month Total
+            15th Month Payable
           </div>
 
           <div className="bonus-summary-value">
@@ -1101,7 +1432,13 @@ export default function BonusComputation() {
           <select
             value={year}
             onChange={(e) => setYear(Number(e.target.value))}
-            disabled={modalOpen || saving || resettingMonth !== null}
+            disabled={
+              modalOpen ||
+              saving ||
+              resettingMonth !== null ||
+              releaseScheduleOpen ||
+              releaseScheduleSaving
+            }
           >
             {Array.from(
               { length: 11 },
@@ -1164,6 +1501,7 @@ export default function BonusComputation() {
               <th className="num">De Minimis</th>
               <th className="num">Total Gross</th>
               <th className="num">Total Bonus Base {year}</th>
+              <th className="num">15th Month Payable</th>
               <th>Action</th>
             </tr>
           </thead>
@@ -1172,7 +1510,7 @@ export default function BonusComputation() {
             {loading ? (
               <tr>
                 <td
-                  colSpan="10"
+                  colSpan="11"
                   className="bonus-empty"
                 >
                   Loading bonus computations...
@@ -1181,7 +1519,7 @@ export default function BonusComputation() {
             ) : filteredRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan="10"
+                  colSpan="11"
                   className="bonus-empty"
                 >
                   No employees found.
@@ -1200,10 +1538,14 @@ export default function BonusComputation() {
                   <td className="num">{money(row.total_gross)}</td>
                   <td className="num">
                     {moneyRounded(
+                      (Number(row.total_compensation || 0) / 12) +
                       Number(row.month_13 || 0) +
-                        Number(row.month_14 || 0) +
-                        Number(row.month_15 || 0)
+                      Number(row.month_14 || 0)
                     )}
+                  </td>
+
+                  <td className="num bonus-payable-cell">
+                    {money(row.month_15_payable ?? 0)}
                   </td>
 
                   <td>
@@ -1243,6 +1585,247 @@ export default function BonusComputation() {
             >
               Next
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================
+          BONUS RELEASE SCHEDULE MODAL
+      ===================================================== */}
+
+      {releaseScheduleOpen && canManage && (
+        <div
+          className="bonus-release-overlay"
+          onMouseDown={(e) => {
+            if (
+              e.target === e.currentTarget &&
+              !releaseScheduleSaving &&
+              !releaseScheduleLoading
+            ) {
+              closeReleaseSchedule();
+            }
+          }}
+        >
+          <div
+            className="bonus-release-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bonus-release-title"
+          >
+
+            {/* RELEASE SCHEDULE HEADER */}
+
+            <div className="bonus-release-header">
+              <div>
+                <h2 id="bonus-release-title">
+                  Bonus Release Schedule
+                </h2>
+
+                <p>
+                  Configure employee bonus visibility for{" "}
+                  {releaseScheduleYear}.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className="bonus-release-close"
+                onClick={closeReleaseSchedule}
+                disabled={
+                  releaseScheduleSaving ||
+                  releaseScheduleLoading
+                }
+                aria-label="Close release schedule"
+              >
+                ×
+              </button>
+            </div>
+
+            {/* RELEASE SCHEDULE BODY */}
+
+            <div className="bonus-release-body">
+
+              <div className="bonus-release-notice">
+                <strong>Release Schedule Guidelines</strong>
+
+                <p>
+                  Configure the dates when each bonus type
+                  becomes visible to employees.
+                </p>
+
+                <p>
+                  Employees will be allowed to view the
+                  corresponding bonus from the Show From
+                  date until the Show Until date, inclusive.
+                </p>
+
+                <p>
+                  Authorized administrators, HR, Accounting
+                  and IT personnel can manage the schedules.
+                </p>
+              </div>
+
+              {releaseScheduleLoading ? (
+                <div className="bonus-release-loading">
+                  Loading release schedules...
+                </div>
+              ) : (
+                <>
+                  <div className="bonus-release-table-wrap">
+                    <table className="bonus-release-table">
+
+                      <thead>
+                        <tr>
+                          <th>Bonus Type</th>
+                          <th>Show From</th>
+                          <th>Show Until</th>
+                          <th>Status</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {releaseSchedules.map((item) => {
+                          const status = getReleaseStatus(
+                            item.show_from,
+                            item.show_until
+                          );
+
+                          const label =
+                            BONUS_RELEASE_LABELS[item.bonus_type];
+
+                          return (
+                            <tr key={item.bonus_type}>
+
+                              {/* BONUS TYPE */}
+
+                              <td>
+                                <strong>{label}</strong>
+                              </td>
+
+                              {/* SHOW FROM */}
+
+                              <td>
+                                <input
+                                  type="date"
+                                  aria-label={`${label} Show From`}
+                                  value={item.show_from || ""}
+                                  disabled={releaseScheduleSaving}
+                                  onChange={(e) =>
+                                    updateReleaseSchedule(
+                                      item.bonus_type,
+                                      "show_from",
+                                      e.target.value
+                                    )
+                                  }
+                                />
+                              </td>
+
+                              {/* SHOW UNTIL */}
+
+                              <td>
+                                <input
+                                  type="date"
+                                  aria-label={`${label} Show Until`}
+                                  value={item.show_until || ""}
+                                  min={item.show_from || undefined}
+                                  disabled={releaseScheduleSaving}
+                                  onChange={(e) =>
+                                    updateReleaseSchedule(
+                                      item.bonus_type,
+                                      "show_until",
+                                      e.target.value
+                                    )
+                                  }
+                                />
+                              </td>
+
+                              {/* STATUS */}
+
+                              <td>
+                                <span
+                                  className={`bonus-release-status ${status}`}
+                                >
+                                  {BONUS_RELEASE_STATUS_LABELS[status] ||
+                                    status}
+                                </span>
+                              </td>
+
+                              {/* CLEAR BUTTON */}
+
+                              <td>
+                                <button
+                                  type="button"
+                                  className="bonus-release-clear"
+                                  onClick={() =>
+                                    clearReleaseSchedule(
+                                      item.bonus_type
+                                    )
+                                  }
+                                  disabled={
+                                    releaseScheduleSaving ||
+                                    (
+                                      !item.show_from &&
+                                      !item.show_until
+                                    )
+                                  }
+                                >
+                                  Clear
+                                </button>
+                              </td>
+
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+
+                    </table>
+                  </div>
+
+                  <div className="bonus-release-date-info">
+                    Current Philippine Date:{" "}
+                    <strong>
+                      {releaseCurrentDate || "-"}
+                    </strong>
+                  </div>
+                </>
+              )}
+
+            </div>
+
+            {/* RELEASE SCHEDULE FOOTER */}
+
+            <div className="bonus-release-footer">
+
+              <button
+                type="button"
+                className="bonus-release-cancel"
+                onClick={closeReleaseSchedule}
+                disabled={
+                  releaseScheduleSaving ||
+                  releaseScheduleLoading
+                }
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                className="bonus-release-save"
+                onClick={saveReleaseSchedules}
+                disabled={
+                  releaseScheduleSaving ||
+                  releaseScheduleLoading ||
+                  releaseSchedules.length !== 4
+                }
+              >
+                {releaseScheduleSaving
+                  ? "Saving..."
+                  : "Save Release Schedule"}
+              </button>
+
+            </div>
+
           </div>
         </div>
       )}
@@ -1360,10 +1943,20 @@ export default function BonusComputation() {
 
             {selectedStaff && !modalLoading && (
               <div className="bonus-benefit-summary">
+
                 <div>
                   <span>Total Gross</span>
                   <strong>
                     ₱ {money(selectedStaff.total_gross)}
+                  </strong>
+                </div>
+
+                <div>
+                  <span>Bonus</span>
+                  <strong>
+                    ₱ {moneyRounded(
+                      Number(totals.total_compensation || 0) / 12
+                    )}
                   </strong>
                 </div>
 
@@ -1381,24 +1974,88 @@ export default function BonusComputation() {
                   </strong>
                 </div>
 
-                <div>
-                  <span>15th Month Base</span>
-                  <strong>
-                    ₱ {moneyRounded(totals.month_15)}
-                  </strong>
-                </div>
-
-                <div>
-                  <span>Total Compensation</span>
-                  <strong>
-                    ₱ {money(totals.total_compensation)}
-                  </strong>
-                </div>
-
                 <div className="bonus-benefit-highlight">
                   <span>Total Bonus Base</span>
                   <strong>
-                    ₱ {moneyRounded(totalBenefits)}
+                    ₱ {moneyRounded(
+                      (Number(totals.total_compensation || 0) / 12) +
+                      Number(totals.month_13 || 0) +
+                      Number(totals.month_14 || 0)
+                    )}
+                  </strong>
+                </div>
+
+              </div>
+            )}
+
+            {selectedStaff && !modalLoading && (
+              <div className="bonus-percentage-panel">
+
+                {/* ORIGINAL 15TH MONTH BASE */}
+
+                <div className="bonus-percentage-item">
+                  <span>15th Month Base</span>
+
+                  <strong>
+                    ₱ {money(totals.month_15)}
+                  </strong>
+                </div>
+
+                {/* MANUAL PERCENTAGE */}
+
+                <div className="bonus-percentage-item">
+                  <label htmlFor="month15Percentage">
+                    15th Month Percentage
+                  </label>
+
+                  {modalMode === "edit" && canManage ? (
+                    <div className="bonus-percentage-input-wrap">
+                      <input
+                        id="month15Percentage"
+                        type="number"
+                        min="0"
+                        max="200"
+                        step="0.01"
+                        value={month15Percentage}
+                        disabled={saving || modalLoading}
+                        onChange={(e) =>
+                          setMonth15Percentage(e.target.value)
+                        }
+                        className={
+                          !isValidMonth15Percentage
+                            ? "bonus-percentage-input invalid"
+                            : "bonus-percentage-input"
+                        }
+                      />
+
+                      <span>%</span>
+                    </div>
+                  ) : (
+                    <strong>
+                      {Number(month15Percentage).toLocaleString(
+                        "en-PH",
+                        {
+                          maximumFractionDigits: 2,
+                        }
+                      )}%
+                    </strong>
+                  )}
+
+                  {!isValidMonth15Percentage && (
+                    <small className="bonus-percentage-error">
+                      Enter a percentage from 0 to 200.
+                    </small>
+                  )}
+                </div>
+
+                {/* ADJUSTED 15TH MONTH */}
+                <div className="bonus-percentage-item payable">
+                  <span>15th Month Payable</span>
+
+                  <strong>
+                    {month15Payable === null
+                      ? "—"
+                      : `₱ ${money(month15Payable)}`}
                   </strong>
                 </div>
               </div>
@@ -1416,10 +2073,11 @@ export default function BonusComputation() {
                       <th>Month</th>
                       <th>Total Compensation</th>
                       <th>Divided by 12 Months</th>
+                      <th>Bonus</th>
                       <th>13th Month</th>
                       <th>14th Month</th>
-                      <th>15th Month Base</th>
-                      <th>Total Bonus Base</th>
+                      <th>15th Month</th>
+                      <th>Total Bonus</th>
                       <th>Status</th>
                       <th>Action</th>
                     </tr>
@@ -1453,16 +2111,11 @@ export default function BonusComputation() {
                           </td>
 
                           <td>12</td>
+                          <td>{moneyRounded(Number(item.total_compensation || 0) / 12)}</td>
                           <td>{moneyRounded(item.month_13)}</td>
                           <td>{moneyRounded(item.month_14)}</td>
                           <td>{moneyRounded(item.month_15)}</td>
-                          <td>
-                            {moneyRounded(
-                              Number(item.month_13 || 0) +
-                              Number(item.month_14 || 0) +
-                              Number(item.month_15 || 0)
-                            )}
-                          </td>
+                          <td>{moneyRounded(Number(item.month_13 || 0) + Number(item.month_14 || 0) + Number(item.month_15 || 0))}</td>
                           <td>
                             <span
                               className={
@@ -1516,6 +2169,7 @@ export default function BonusComputation() {
                       <th>Total</th>
                       <th>{money(totals.total_compensation)}</th>
                       <th>12</th>
+                      <th>{moneyRounded(Number(totals.total_compensation || 0) / 12)}</th>
                       <th>{moneyRounded(totals.month_13)}</th>
                       <th>{moneyRounded(totals.month_14)}</th>
                       <th>{moneyRounded(totals.month_15)}</th>
@@ -1570,4 +2224,3 @@ export default function BonusComputation() {
     </div>
   );
 }
-
